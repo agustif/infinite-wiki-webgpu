@@ -1,57 +1,13 @@
-// Service Worker for aggressive model caching
-const CACHE_NAME = 'webllm-model-cache-v1';
-const MODEL_BASE_URL = 'https://huggingface.co/mlc-ai/';
-
-// Model files that need to be cached
-const MODEL_FILES = [
-  // These are the typical files for a WebLLM model
-  'Qwen2-0.5B-Instruct-q4f16_1-MLC/resolve/main/params_shard_0.bin',
-  'Qwen2-0.5B-Instruct-q4f16_1-MLC/resolve/main/params_shard_1.bin',
-  'Qwen2-0.5B-Instruct-q4f16_1-MLC/resolve/main/mlc-chat-config.json',
-  'Qwen2-0.5B-Instruct-q4f16_1-MLC/resolve/main/tokenizer.json',
-  'Qwen2-0.5B-Instruct-q4f16_1-MLC/resolve/main/tokenizer_config.json',
-];
+// Service Worker for WebLLM model caching
+const CACHE_NAME = 'webllm-model-cache-v2';
 
 self.addEventListener('install', (event) => {
-  console.log('Service Worker installing...');
-  event.waitUntil(
-    caches.open(CACHE_NAME).then((cache) => {
-      console.log('Service Worker: Caching model files...');
-      // Pre-cache critical model files
-      return cache.addAll(MODEL_FILES.map(file => MODEL_BASE_URL + file));
-    }).catch(error => {
-      console.warn('Service Worker: Failed to cache some model files:', error);
-    })
-  );
-});
-
-self.addEventListener('fetch', (event) => {
-  // Intercept requests to model files
-  if (event.request.url.includes('huggingface.co/mlc-ai/')) {
-    event.respondWith(
-      caches.match(event.request).then((response) => {
-        if (response) {
-          console.log('Service Worker: Serving cached model file:', event.request.url);
-          return response;
-        }
-        
-        // If not in cache, fetch and cache it
-        return fetch(event.request).then((response) => {
-          if (response.status === 200) {
-            const responseClone = response.clone();
-            caches.open(CACHE_NAME).then((cache) => {
-              cache.put(event.request, responseClone);
-            });
-          }
-          return response;
-        });
-      })
-    );
-  }
+  console.log('WebLLM Service Worker installing...');
+  self.skipWaiting(); // Activate immediately
 });
 
 self.addEventListener('activate', (event) => {
-  console.log('Service Worker activated');
+  console.log('WebLLM Service Worker activated');
   event.waitUntil(
     caches.keys().then((cacheNames) => {
       return Promise.all(
@@ -62,6 +18,65 @@ self.addEventListener('activate', (event) => {
           }
         })
       );
+    }).then(() => {
+      return self.clients.claim(); // Take control immediately
     })
   );
+});
+
+self.addEventListener('fetch', (event) => {
+  const url = event.request.url;
+  
+  // Cache all WebLLM related requests (HuggingFace model files, WASM, etc.)
+  if (url.includes('huggingface.co') || 
+      url.includes('mlc-ai') || 
+      url.includes('.wasm') ||
+      url.includes('.bin') ||
+      url.includes('tokenizer') ||
+      url.includes('config.json')) {
+    
+    event.respondWith(
+      caches.open(CACHE_NAME).then((cache) => {
+        return cache.match(event.request).then((cachedResponse) => {
+          if (cachedResponse) {
+            console.log('Service Worker: Serving cached file:', url);
+            return cachedResponse;
+          }
+          
+          // Not in cache, fetch and cache it
+          console.log('Service Worker: Fetching and caching:', url);
+          return fetch(event.request).then((response) => {
+            // Only cache successful responses
+            if (response.status === 200) {
+              const responseClone = response.clone();
+              cache.put(event.request, responseClone);
+              console.log('Service Worker: Cached:', url);
+            }
+            return response;
+          }).catch((error) => {
+            console.error('Service Worker: Fetch failed for:', url, error);
+            throw error;
+          });
+        });
+      })
+    );
+  }
+});
+
+// Handle messages from the main thread
+self.addEventListener('message', (event) => {
+  if (event.data && event.data.type === 'CACHE_MODEL') {
+    const modelId = event.data.modelId;
+    console.log('Service Worker: Received request to cache model:', modelId);
+    
+    // We can't pre-cache without knowing exact URLs, but we're ready to cache when requests come
+    event.ports[0].postMessage({ success: true, message: 'Ready to cache model files' });
+  }
+  
+  if (event.data && event.data.type === 'CLEAR_CACHE') {
+    caches.delete(CACHE_NAME).then(() => {
+      console.log('Service Worker: Cache cleared');
+      event.ports[0].postMessage({ success: true, message: 'Cache cleared' });
+    });
+  }
 });

@@ -6,15 +6,51 @@ let engine: webllm.MLCEngineInterface | null = null;
 let isInitializing = false;
 let initializationProgress = "";
 
-// Use the smallest, fastest model for optimal performance
-// Qwen2-0.5B is the smallest available model at ~400MB
-const MODEL_ID = "Qwen2-0.5B-Instruct-q4f16_1-MLC";
+// Start with the smallest model to avoid memory issues
+let MODEL_ID = "Qwen2-0.5B-Instruct-q4f16_1-MLC";
 
-// Model size comparison (smaller = faster loading):
-// "Qwen2-0.5B-Instruct-q4f16_1-MLC" - ~400MB, extremely fast ⭐ CURRENT
-// "TinyLlama-1.1B-Chat-v0.4-q4f16_1-MLC" - ~700MB, very fast
-// "Phi-3-mini-4k-instruct-q4f16_1-MLC" - ~2.4GB, good balance but slower
-// "Llama-3.2-3B-Instruct-q4f32_1-MLC" - ~3GB, high quality but very slow
+// Function to change the model and reinitialize
+export async function changeModel(newModelId: string): Promise<void> {
+  console.log(`Switching from ${MODEL_ID} to ${newModelId}`);
+  
+  // Clean up existing engine
+  if (engine) {
+    try {
+      if (typeof engine.unload === 'function') {
+        await engine.unload();
+      }
+    } catch (error) {
+      console.warn("Error unloading previous model:", error);
+    }
+    engine = null;
+  }
+  
+  // Reset preload promise
+  preloadPromise = null;
+  
+  // Update model ID
+  MODEL_ID = newModelId;
+  
+  // Initialize new model
+  await initializeEngine();
+}
+
+// Function to get current model ID
+export function getCurrentModel(): string {
+  return MODEL_ID;
+}
+
+// Model comparison for ASCII art (size vs quality):
+// "Llama-3.2-1B-Instruct-q4f16_1-MLC" - ~800MB, excellent balance ⭐ CURRENT
+// "gemma-2-2b-it-q4f16_1-MLC" - ~1.6GB, very creative but slower
+// "Phi-3-mini-4k-instruct-q4f32_1-MLC" - ~2.2GB, best quality but slow
+// "TinyLlama-1.1B-Chat-v0.4-q4f16_1-MLC" - ~700MB, fast but limited creativity
+// "Qwen2-0.5B-Instruct-q4f16_1-MLC" - ~400MB, very fast but poor creativity
+
+// Quantization levels explained:
+// q4f16 = 4-bit weights, 16-bit activations (good balance)
+// q4f32 = 4-bit weights, 32-bit activations (better quality, larger)
+// q8f16 = 8-bit weights, 16-bit activations (much larger, best quality)
 
 // Callbacks for loading state
 const loadingCallbacks: Array<(isLoading: boolean, progress: string) => void> = [];
@@ -33,10 +69,10 @@ function notifyLoadingState(isLoading: boolean, progress: string) {
 
 async function initializeEngine(): Promise<webllm.MLCEngineInterface> {
   if (engine) return engine;
-  
+
   console.log("Initializing WebLLM engine...");
   notifyLoadingState(true, "Initializing WebLLM engine...");
-  
+
   engine = await webllm.CreateMLCEngine(MODEL_ID, {
     initProgressCallback: (report: webllm.InitProgressReport) => {
       console.log(`Loading model: ${report.text}`);
@@ -44,10 +80,8 @@ async function initializeEngine(): Promise<webllm.MLCEngineInterface> {
     },
     // Performance optimizations
     logLevel: "WARN", // Reduce logging overhead
-    // Use faster memory allocation
-    wasmUrl: undefined, // Let it use the default optimized WASM
   });
-  
+
   console.log("WebLLM engine initialized successfully");
   notifyLoadingState(false, "");
   return engine;
@@ -63,26 +97,46 @@ export function preloadModel(): Promise<webllm.MLCEngineInterface> {
   return preloadPromise;
 }
 
+// Enhanced preloading with better caching
+export async function downloadModelToCache(): Promise<void> {
+  try {
+    notifyLoadingState(true, "Pre-downloading model files to cache...");
+
+    // Force download by creating and immediately destroying an engine
+    const tempEngine = await webllm.CreateMLCEngine(MODEL_ID, {
+      initProgressCallback: (report: webllm.InitProgressReport) => {
+        console.log(`Pre-downloading: ${report.text}`);
+        notifyLoadingState(true, `Pre-downloading: ${report.text}`);
+      },
+      logLevel: "WARN",
+    });
+
+    // Clean up the temporary engine
+    if (tempEngine && typeof tempEngine.unload === 'function') {
+      await tempEngine.unload();
+    }
+
+    notifyLoadingState(false, "Model cached successfully!");
+    console.log("Model successfully pre-downloaded and cached");
+  } catch (error) {
+    console.error("Failed to pre-download model:", error);
+    notifyLoadingState(false, "");
+    throw error;
+  }
+}
+
 // Start preloading immediately when the service is imported
 // This happens in the background while the UI loads
 setTimeout(() => {
   preloadModel().catch(error => {
     console.warn("Background model preload failed:", error);
+    // If background preload fails, try the cache download approach
+    downloadModelToCache().catch(cacheError => {
+      console.warn("Cache download also failed:", cacheError);
+    });
   });
 }, 100); // Small delay to not block initial page render
-/**
- * Art-direction toggle for ASCII art generation.
- * `true`: Slower, higher-quality results (allows the model to "think").
- * `false`: Faster, potentially lower-quality results (skips thinking).
- */
-const ENABLE_THINKING_FOR_ASCII_ART = false;
-
-/**
- * Art-direction toggle for blocky ASCII text generation.
- * `true`: Generates both creative art and blocky text for the topic name.
- * `false`: Generates only the creative ASCII art.
- */
-const ENABLE_ASCII_TEXT_GENERATION = false;
+// Removed unused configuration variables - keeping the implementation simple
 
 export interface AsciiArtData {
   art: string;
@@ -101,7 +155,7 @@ export async function* streamDefinition(
 
   try {
     const llmEngine = await initializeEngine();
-    
+
     const messages: webllm.ChatCompletionMessageParam[] = [
       { role: "user", content: prompt }
     ];
@@ -136,7 +190,7 @@ export async function getRandomWord(): Promise<string> {
 
   try {
     const llmEngine = await initializeEngine();
-    
+
     const messages: webllm.ChatCompletionMessageParam[] = [
       { role: "user", content: prompt }
     ];
@@ -162,87 +216,87 @@ export async function getRandomWord(): Promise<string> {
  * @returns A promise that resolves to an object with art and optional text.
  */
 export async function generateAsciiArt(topic: string): Promise<AsciiArtData> {
-  const artPromptPart = `1. "art": meta ASCII visualization of the word "${topic}":
-  - Palette: │─┌┐└┘├┤┬┴┼►◄▲▼○●◐◑░▒▓█▀▄■□▪▫★☆♦♠♣♥⟨⟩/\\_|
-  - Shape mirrors concept - make the visual form embody the word's essence
-  - Examples: 
-    * "explosion" → radiating lines from center
-    * "hierarchy" → pyramid structure
-    * "flow" → curved directional lines
-  - Return as single string with \\n for line breaks`;
+  // Simplified prompt that works better with smaller models
+  const prompt = `Create ASCII art for "${topic}". Use these characters: ┌┐└┘│─├┤┬┴┼○●▲▼◄►★☆■□▪▫
 
-  const keysDescription = `one key: "art"`;
-  const promptBody = artPromptPart;
+Make it 3-5 lines tall and visually represent the concept. 
 
-  const prompt = `For "${topic}", create a JSON object with ${keysDescription}.
-${promptBody}
+Example for "tree":
+    ★
+   /|\\
+  / | \\
+    |
+   ---
 
-Return ONLY the raw JSON object, no additional text. The response must start with "{" and end with "}" and contain only the art property.`;
+Now create ASCII art for "${topic}":`;
 
-  const maxRetries = 2;
+  const maxRetries = 3;
   let lastError: Error | null = null;
 
   for (let attempt = 1; attempt <= maxRetries; attempt++) {
     try {
       const llmEngine = await initializeEngine();
-      
+
       const messages: webllm.ChatCompletionMessageParam[] = [
         { role: "user", content: prompt }
       ];
 
       const response = await llmEngine.chat.completions.create({
         messages,
-        temperature: 0.7,
-        max_tokens: 500,
+        temperature: 0.8,
+        max_tokens: 300,
       });
 
-      let jsonStr = response.choices[0]?.message?.content?.trim() || "";
-      
-      // Debug logging
-      console.log(`Attempt ${attempt}/${maxRetries} - Raw API response:`, jsonStr);
-      
-      // Remove any markdown code fences if present
-      const fenceRegex = /^```(?:json)?\s*\n?(.*?)\n?\s*```$/s;
-      const match = jsonStr.match(fenceRegex);
-      if (match && match[1]) {
-        jsonStr = match[1].trim();
-      }
+      let artContent = response.choices[0]?.message?.content?.trim() || "";
 
-      // Ensure the string starts with { and ends with }
-      if (!jsonStr.startsWith('{') || !jsonStr.endsWith('}')) {
-        throw new Error('Response is not a valid JSON object');
-      }
+      console.log(`ASCII Art Attempt ${attempt}/${maxRetries} - Raw response:`, artContent);
 
-      const parsedData = JSON.parse(jsonStr) as AsciiArtData;
-      
-      // Validate the response structure
-      if (typeof parsedData.art !== 'string' || parsedData.art.trim().length === 0) {
-        throw new Error('Invalid or empty ASCII art in response');
-      }
-      
-      // If we get here, the validation passed
-      const result: AsciiArtData = {
-        art: parsedData.art,
-      };
+      // Clean up the response - remove any explanatory text
+      const lines = artContent.split('\n');
+      const artLines = lines.filter(line => {
+        const trimmed = line.trim();
+        // Keep lines that contain ASCII art characters or are empty (for spacing)
+        return trimmed === '' || /[┌┐└┘│─├┤┬┴┼○●▲▼◄►★☆■□▪▫\/\\|_\-\+\*\(\)\[\]{}]/.test(trimmed);
+      });
 
-      if (ENABLE_ASCII_TEXT_GENERATION && parsedData.text) {
-        result.text = parsedData.text;
+      let finalArt = artLines.join('\n').trim();
+
+      // If we got something that looks like art, use it
+      if (finalArt.length > 0) {
+        return {
+          art: finalArt
+        };
+      } else {
+        throw new Error('No valid ASCII art found in response');
       }
-      
-      return result;
 
     } catch (error) {
       lastError = error instanceof Error ? error : new Error('Unknown error occurred');
-      console.warn(`Attempt ${attempt}/${maxRetries} failed:`, lastError.message);
-      
+      console.warn(`ASCII Art attempt ${attempt}/${maxRetries} failed:`, lastError.message);
+
       if (attempt === maxRetries) {
-        console.error('All retry attempts failed for ASCII art generation');
-        throw new Error(`Could not generate ASCII art after ${maxRetries} attempts: ${lastError.message}`);
+        console.error('All ASCII art attempts failed, creating fallback');
+        // Create a simple fallback ASCII art
+        return createFallbackAsciiArt(topic);
       }
-      // Continue to next attempt
     }
   }
 
   // This should never be reached, but just in case
-  throw lastError || new Error('All retry attempts failed');
+  return createFallbackAsciiArt(topic);
+}
+
+/**
+ * Creates a simple fallback ASCII art when generation fails
+ */
+function createFallbackAsciiArt(topic: string): AsciiArtData {
+  const displayTopic = topic.length > 12 ? topic.substring(0, 9) + '...' : topic;
+  const padding = Math.max(2, Math.floor((16 - displayTopic.length) / 2));
+  const paddedTopic = ' '.repeat(padding) + displayTopic + ' '.repeat(padding);
+
+  const art = `┌${'─'.repeat(paddedTopic.length)}┐
+│${paddedTopic}│
+└${'─'.repeat(paddedTopic.length)}┘`;
+
+  return { art };
 }

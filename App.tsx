@@ -1,11 +1,12 @@
 
 import React, { useState, useEffect, useCallback } from 'react';
-import { streamDefinition, generateAsciiArt, AsciiArtData, onLoadingStateChange } from './services/webllmService';
+import { streamDefinition, generateAsciiArt, AsciiArtData, onLoadingStateChange, changeModel, getCurrentModel } from './services/webllmService';
 import ContentDisplay from './components/ContentDisplay';
 import SearchBar from './components/SearchBar';
 import LoadingSkeleton from './components/LoadingSkeleton';
 import AsciiArtDisplay from './components/AsciiArtDisplay';
 import ModelLoadingDisplay from './components/ModelLoadingDisplay';
+import ModelSelector from './components/ModelSelector';
 
 // A curated list of "banger" words and phrases for the random button.
 const PREDEFINED_WORDS = [
@@ -50,6 +51,7 @@ const App: React.FC = () => {
   const [generationTime, setGenerationTime] = useState<number | null>(null);
   const [isModelLoading, setIsModelLoading] = useState<boolean>(false);
   const [modelLoadingProgress, setModelLoadingProgress] = useState<string>('');
+  const [currentModel, setCurrentModel] = useState<string>(getCurrentModel());
 
   // Listen for model loading state changes
   useEffect(() => {
